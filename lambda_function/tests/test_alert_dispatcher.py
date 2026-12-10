@@ -111,6 +111,49 @@ def alert_dispatcher_module(monkeypatch):
     return alert_dispatcher_module
 
 
+def _run_flux_sequence(monkeypatch, alert_dispatcher_module, fluxes):
+    start_time = pd.Timestamp("2026-03-25T11:50:00Z")
+    clock = {"now": start_time}
+    readings = [
+        {
+            "time_tag": start_time.isoformat(),
+            "energy": "0.1-0.8nm",
+            "flux": fluxes[0],
+        }
+    ]
+
+    class FakeDateTime:
+        @staticmethod
+        def now(tz=None):
+            return clock["now"].to_pydatetime()
+
+    monkeypatch.setattr(
+        AlertDispatcher,
+        "_read_goes_xrs_data",
+        staticmethod(lambda: pd.DataFrame(readings)),
+    )
+    monkeypatch.setattr(alert_dispatcher_module, "datetime", FakeDateTime)
+
+    for minute, flux in enumerate(fluxes[1:], start=1):
+        sample_time = start_time + pd.Timedelta(value=minute, unit="min")
+        readings.append(
+            {
+                "time_tag": sample_time.isoformat(),
+                "energy": "0.1-0.8nm",
+                "flux": flux,
+            }
+        )
+        clock["now"] = sample_time
+        AlertDispatcher("get_GOESXRS_alert_stream").goes_xrs_alert_stream()
+
+    return [
+        (topic, payload)
+        for producer in FakeProducer.instances
+        for topic, payload in producer.messages
+        if topic.endswith("flare_alert")
+    ]
+
+
 def test_handle_event_rejects_missing_resources():
     response = handle_event({}, {})
     assert response["statusCode"] == 500
@@ -175,8 +218,8 @@ def test_goes_alert_stream_publishes_flux_and_threshold_alert(
     frame = pd.DataFrame(
         [
             {"time_tag": "2026-03-25T11:50:00Z", "energy": "0.1-0.8nm", "flux": 4e-6},
-            {"time_tag": "2026-03-25T11:56:00Z", "energy": "0.1-0.8nm", "flux": 6e-6},
-            {"time_tag": "2026-03-25T11:58:00Z", "energy": "0.1-0.8nm", "flux": 7e-6},
+            {"time_tag": "2026-03-25T11:56:00Z", "energy": "0.1-0.8nm", "flux": 2e-6},
+            {"time_tag": "2026-03-25T11:58:00Z", "energy": "0.1-0.8nm", "flux": 5.1e-6},
             {"time_tag": "2026-03-25T11:59:00Z", "energy": "0.05-0.4nm", "flux": 1e-7},
         ]
     )
@@ -210,6 +253,35 @@ def test_goes_alert_stream_publishes_flux_and_threshold_alert(
     )
     assert alert_payload["alert_tense"] == "current"
     assert alert_payload["alert_type"] == "C5 Flare Alert"
+
+
+def test_goes_alert_stream_only_alerts_when_latest_pair_crosses_threshold(
+    monkeypatch, alert_dispatcher_module
+):
+    now = pd.Timestamp("2026-03-25T12:00:00Z")
+    frame = pd.DataFrame(
+        [
+            {"time_tag": "2026-03-25T11:50:00Z", "energy": "0.1-0.8nm", "flux": 4e-6},
+            {"time_tag": "2026-03-25T11:56:00Z", "energy": "0.1-0.8nm", "flux": 6e-6},
+            {"time_tag": "2026-03-25T11:58:00Z", "energy": "0.1-0.8nm", "flux": 7e-6},
+        ]
+    )
+
+    class FakeDateTime:
+        @staticmethod
+        def now(tz=None):
+            return now.to_pydatetime()
+
+    monkeypatch.setattr(
+        AlertDispatcher, "_read_goes_xrs_data", staticmethod(lambda: frame.copy())
+    )
+    monkeypatch.setattr(alert_dispatcher_module, "datetime", FakeDateTime)
+
+    AlertDispatcher("get_GOESXRS_alert_stream").goes_xrs_alert_stream()
+
+    topics = [topic for topic, _ in FakeProducer.instances[-1].messages]
+    assert "gcn.notices.swxsoc.goes_xrs_flux" in topics
+    assert "gcn.notices.swxsoc.goes_xrs_c5flare_alert" not in topics
 
 
 def test_goes_alert_stream_limits_kafka_flush_time(
@@ -341,7 +413,7 @@ def test_goes_alert_stream_allows_noaa_feed_lag(monkeypatch, alert_dispatcher_mo
     frame = pd.DataFrame(
         [
             {"time_tag": "2026-03-25T11:45:00Z", "energy": "0.1-0.8nm", "flux": 4e-6},
-            {"time_tag": "2026-03-25T11:49:00Z", "energy": "0.1-0.8nm", "flux": 6e-6},
+            {"time_tag": "2026-03-25T11:49:00Z", "energy": "0.1-0.8nm", "flux": 4e-6},
             {"time_tag": "2026-03-25T11:53:00Z", "energy": "0.1-0.8nm", "flux": 7e-6},
         ]
     )
@@ -398,7 +470,7 @@ def test_goes_alert_stream_publishes_threshold_end_alert(
     frame = pd.DataFrame(
         [
             {"time_tag": "2026-03-25T11:54:00Z", "energy": "0.1-0.8nm", "flux": 6e-6},
-            {"time_tag": "2026-03-25T11:56:00Z", "energy": "0.1-0.8nm", "flux": 4e-6},
+            {"time_tag": "2026-03-25T11:56:00Z", "energy": "0.1-0.8nm", "flux": 6e-6},
             {"time_tag": "2026-03-25T11:58:00Z", "energy": "0.1-0.8nm", "flux": 4e-6},
         ]
     )
@@ -423,6 +495,60 @@ def test_goes_alert_stream_publishes_threshold_end_alert(
         and payload["alert_type"] == "C5 Flare Alert End"
     )
     assert end_payload["description"] == "GOES XRS flux has decreased below C5 threshold"
+
+
+@pytest.mark.parametrize(
+    "crossed_count", range(1, 7), ids=["C5", "M1", "M5", "X1", "X5", "X10"]
+)
+def test_goes_alert_stream_emits_each_severity_as_flux_increases(
+    monkeypatch, alert_dispatcher_module, crossed_count
+):
+    start_time = pd.Timestamp("2026-03-25T11:50:00Z")
+    severities = ["C5", "M1", "M5", "X1", "X5", "X10"]
+    fluxes = [1e-6, 6e-6, 1.1e-5, 5.1e-5, 1.1e-4, 5.1e-4, 1.1e-3]
+
+    alerts = _run_flux_sequence(
+        monkeypatch, alert_dispatcher_module, fluxes[: crossed_count + 1]
+    )
+
+    assert [
+        (topic, payload["alert_type"], payload["alert_datetime"])
+        for topic, payload in alerts
+    ] == [
+        (
+            f"gcn.notices.swxsoc.goes_xrs_{severity.lower()}flare_alert",
+            f"{severity} Flare Alert",
+            (start_time + pd.Timedelta(value=minute, unit="min")).isoformat(),
+        )
+        for minute, severity in enumerate(severities[:crossed_count], start=1)
+    ]
+
+
+@pytest.mark.parametrize(
+    "crossed_count", range(1, 7), ids=["X10", "X5", "X1", "M5", "M1", "C5"]
+)
+def test_goes_alert_stream_emits_each_end_alert_as_flux_decreases(
+    monkeypatch, alert_dispatcher_module, crossed_count
+):
+    start_time = pd.Timestamp("2026-03-25T11:50:00Z")
+    severities = ["X10", "X5", "X1", "M5", "M1", "C5"]
+    fluxes = [1.2e-3, 5.5e-4, 1.2e-4, 5.5e-5, 1.2e-5, 5.5e-6, 1e-6]
+
+    alerts = _run_flux_sequence(
+        monkeypatch, alert_dispatcher_module, fluxes[: crossed_count + 1]
+    )
+
+    assert [
+        (topic, payload["alert_type"], payload["alert_datetime"])
+        for topic, payload in alerts
+    ] == [
+        (
+            f"gcn.notices.swxsoc.goes_xrs_{severity.lower()}flare_alert",
+            f"{severity} Flare Alert End",
+            (start_time + pd.Timedelta(value=minute, unit="min")).isoformat(),
+        )
+        for minute, severity in enumerate(severities[:crossed_count], start=1)
+    ]
 
 
 def test_handle_event_dispatches_matching_rule(monkeypatch, alert_dispatcher_module):
