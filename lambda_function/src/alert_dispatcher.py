@@ -1,6 +1,7 @@
 """
 This module dispatches alert functions based on the EventBridge rule name.
 """
+
 import io
 import json
 import os
@@ -107,9 +108,7 @@ class AlertDispatcher:
             raise ValueError("SecretString must be a JSON object or dotenv-style text")
 
         return {
-            str(key): str(value)
-            for key, value in secret.items()
-            if value is not None
+            str(key): str(value) for key, value in secret.items() if value is not None
         }
 
     @staticmethod
@@ -348,7 +347,6 @@ class AlertDispatcher:
             "M1": 1e-5,
             "C5": 5e-6,
         }
-        recent_window_minutes = int(os.getenv("GOES_XRS_RECENT_WINDOW_MINUTES", "5"))
         feed_stale_minutes = int(os.getenv("GOES_XRS_FEED_STALE_MINUTES", "15"))
 
         heartbeat_datetime = datetime.now(timezone.utc)
@@ -385,16 +383,12 @@ class AlertDispatcher:
                 )
                 return
 
-            recent_window_start = latest_time - timedelta(minutes=recent_window_minutes)
-            recent_data = goes_xrs_long[goes_xrs_long.index >= recent_window_start]
-            old_data = goes_xrs_long[goes_xrs_long.index < recent_window_start]
-            if recent_data.empty:
-                raise ValueError("No recent GOES XRS data available")
-            if old_data.empty:
-                raise ValueError("No historical GOES XRS baseline available")
-            average_new_flux = recent_data["flux"].mean()
-            latest_flux = float(recent_data["flux"].iloc[-1])
-            old_flux = float(old_data["flux"].iloc[-1])
+            if len(goes_xrs_long) < 2:
+                raise ValueError("Not enough GOES XRS data points available")
+                return
+
+            latest_flux = float(goes_xrs_long["flux"].iloc[-1])
+            previous_flux = float(goes_xrs_long["flux"].iloc[-2])
 
             # send the latest flux value to kafka topic
             data = {
@@ -406,10 +400,13 @@ class AlertDispatcher:
             get_producer().produce("gcn.notices.swxsoc.goes_xrs_flux", data_json)
             flush_producer()
 
-            # check if the flux exceeded any severity threshold
-            if any(average_new_flux >= value for value in SEVERITIES.values()) and average_new_flux > old_flux:
+            # check if the flux is increasing and if exceeded any severity threshold
+            if (
+                any(latest_flux >= value for value in SEVERITIES.values())
+                and latest_flux > previous_flux
+            ):
                 for severity, threshold in SEVERITIES.items():
-                    if average_new_flux >= threshold and old_flux < threshold:
+                    if latest_flux >= threshold and previous_flux < threshold:
                         log.info(f"New flux exceeds {severity} threshold")
                         produce_alert(
                             f"gcn.notices.swxsoc.goes_xrs_{severity.lower()}flare_alert",
@@ -417,10 +414,10 @@ class AlertDispatcher:
                             f"{severity} Flare Alert",
                             utc_now,
                         )
-            # check if the flux is now decreasing
-            if old_flux > average_new_flux:
+            # check if the flux is now decreasing and has fallen below any severity threshold
+            if previous_flux > latest_flux:
                 for severity, threshold in SEVERITIES.items():
-                    if old_flux >= threshold and average_new_flux < threshold:
+                    if previous_flux >= threshold and latest_flux < threshold:
                         log.info(
                             f"Flux has decreased below {severity} threshold, {severity} alert is over"
                         )
