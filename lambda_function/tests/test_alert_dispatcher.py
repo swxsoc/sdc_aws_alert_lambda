@@ -8,12 +8,11 @@ import pandas as pd
 import pytest
 from botocore.exceptions import ClientError
 
-
 SRC_DIR = Path(__file__).resolve().parents[1] / "src"
 if str(SRC_DIR) not in sys.path:
     sys.path.insert(0, str(SRC_DIR))
 
-from alert_dispatcher import AlertDispatcher, handle_event  # noqa: E402
+from alert_dispatcher import AlertDispatcher, handle_event
 
 
 class FakeSecretsClient:
@@ -43,7 +42,7 @@ class ParameterNotFoundError(ClientError):
 
 
 class FakeSSMClient:
-    parameter_values = {}
+    parameter_values = {}  # noqa
 
     def get_parameter(self, *, Name):
         if Name not in self.parameter_values:
@@ -57,7 +56,7 @@ class FakeSSMClient:
 
 
 class FakeProducer:
-    instances = []
+    instances = []  # noqa
     flush_result = 0
 
     def __init__(self, client_id, client_secret, domain, **kwargs):
@@ -150,7 +149,7 @@ def _run_flux_sequence(monkeypatch, alert_dispatcher_module, fluxes):
         (topic, payload)
         for producer in FakeProducer.instances
         for topic, payload in producer.messages
-        if topic.endswith("flare_alert")
+        if topic.endswith("flare_alert") and payload["alert_tense"] == "current"
     ]
 
 
@@ -176,7 +175,9 @@ def test_secret_parser_accepts_uppercase_json_keys():
         )
     )
 
-    assert AlertDispatcher._get_secret_value(secret, "GCN_CLIENT_ID") == "client-id-value"
+    assert (
+        AlertDispatcher._get_secret_value(secret, "GCN_CLIENT_ID") == "client-id-value"
+    )
     assert (
         AlertDispatcher._get_secret_value(secret, "GCN_CLIENT_SECRET")
         == "client-secret-value"
@@ -191,7 +192,9 @@ def test_secret_parser_accepts_dotenv_text():
         """
     )
 
-    assert AlertDispatcher._get_secret_value(secret, "GCN_CLIENT_ID") == "client-id-value"
+    assert (
+        AlertDispatcher._get_secret_value(secret, "GCN_CLIENT_ID") == "client-id-value"
+    )
     assert (
         AlertDispatcher._get_secret_value(secret, "GCN_CLIENT_SECRET")
         == "client-secret-value"
@@ -279,7 +282,11 @@ def test_goes_alert_stream_only_alerts_when_latest_pair_crosses_threshold(
 
     AlertDispatcher("get_GOESXRS_alert_stream").goes_xrs_alert_stream()
 
-    topics = [topic for topic, _ in FakeProducer.instances[-1].messages]
+    topics = [
+        topic
+        for topic, payload in FakeProducer.instances[-1].messages
+        if not payload.get("alert_type", "").endswith("Heartbeat")
+    ]
     assert "gcn.notices.swxsoc.goes_xrs_flux" in topics
     assert "gcn.notices.swxsoc.goes_xrs_c5flare_alert" not in topics
 
@@ -382,9 +389,7 @@ def test_goes_alert_stream_sends_heartbeat_only_once_per_day(
     dispatcher.goes_xrs_alert_stream()
 
     all_messages = [
-        message
-        for producer in FakeProducer.instances
-        for message in producer.messages
+        message for producer in FakeProducer.instances for message in producer.messages
     ]
     heartbeats = [
         (topic, payload)
@@ -396,9 +401,7 @@ def test_goes_alert_stream_sends_heartbeat_only_once_per_day(
     now_holder[0] = pd.Timestamp("2026-03-26T01:00:00Z")
     dispatcher.goes_xrs_alert_stream()
     all_messages = [
-        message
-        for producer in FakeProducer.instances
-        for message in producer.messages
+        message for producer in FakeProducer.instances for message in producer.messages
     ]
     heartbeats = [
         (topic, payload)
@@ -494,7 +497,9 @@ def test_goes_alert_stream_publishes_threshold_end_alert(
         if topic == "gcn.notices.swxsoc.goes_xrs_c5flare_alert"
         and payload["alert_type"] == "C5 Flare Alert End"
     )
-    assert end_payload["description"] == "GOES XRS flux has decreased below C5 threshold"
+    assert (
+        end_payload["description"] == "GOES XRS flux has decreased below C5 threshold"
+    )
 
 
 @pytest.mark.parametrize(
@@ -558,7 +563,11 @@ def test_handle_event_dispatches_matching_rule(monkeypatch, alert_dispatcher_mod
         called["executed"] = True
 
     monkeypatch.setattr(AlertDispatcher, "execute", fake_execute)
-    event = {"resources": ["arn:aws:events:us-east-1:123456789012:rule/get_GOESXRS_alert_stream"]}
+    event = {
+        "resources": [
+            "arn:aws:events:us-east-1:123456789012:rule/get_GOESXRS_alert_stream"
+        ]
+    }
 
     response = handle_event(event, {})
 

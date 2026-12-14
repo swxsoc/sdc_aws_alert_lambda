@@ -8,8 +8,8 @@ import os
 import re
 import time
 import urllib.request
-from datetime import datetime, timedelta, timezone
-from typing import Any, Dict
+from datetime import UTC, datetime, timedelta
+from typing import Any
 
 import boto3
 from botocore.exceptions import ClientError
@@ -22,7 +22,7 @@ except ImportError:  # pragma: no cover - local fallback when SWxSOC is unavaila
     log = logging.getLogger(__name__)
 
 
-def handle_event(event: Dict[str, Any], context: Dict[str, Any]) -> Dict[str, Any]:
+def handle_event(event: dict[str, Any], context: dict[str, Any]) -> dict[str, Any]:
     """
     Handle the Lambda event and dispatch the matching alert function.
 
@@ -61,7 +61,7 @@ def handle_event(event: Dict[str, Any], context: Dict[str, Any]) -> Dict[str, An
         }
 
     except Exception as e:
-        log.error("Error handling event", exc_info=True, extra={"event": event})
+        log.error("Error handling event", exc_info=True, extra={"event": event})  # noqa
         return {
             "statusCode": 500,
             "body": json.dumps({"error": str(e)}),
@@ -75,6 +75,7 @@ class AlertDispatcher:
     :param function_name: The name of the function to execute based on the event
     :type function_name: str
     """
+
     def __init__(self, function_name: str) -> None:
         self.function_name = function_name
         self.function_mapping = {
@@ -84,14 +85,14 @@ class AlertDispatcher:
         self._load_secrets()
 
     @staticmethod
-    def _secret_mapping() -> Dict[str, str]:
+    def _secret_mapping() -> dict[str, str]:
         return {
             "GCN_CLIENT_ID_SECRET_ARN": "GCN_CLIENT_ID",
             "GCN_CLIENT_SECRET_SECRET_ARN": "GCN_CLIENT_SECRET",
         }
 
     @staticmethod
-    def _parse_secret_string(secret_string: str) -> Dict[str, str]:
+    def _parse_secret_string(secret_string: str) -> dict[str, str]:
         """Parse a Secrets Manager string as JSON first, then dotenv-style text."""
         try:
             secret = json.loads(secret_string)
@@ -105,14 +106,14 @@ class AlertDispatcher:
                 secret[key.strip()] = value.strip().strip("\"'")
 
         if not isinstance(secret, dict):
-            raise ValueError("SecretString must be a JSON object or dotenv-style text")
+            raise TypeError("SecretString must be a JSON object or dotenv-style text")
 
         return {
             str(key): str(value) for key, value in secret.items() if value is not None
         }
 
     @staticmethod
-    def _get_secret_value(secret: Dict[str, str], env_name: str) -> str:
+    def _get_secret_value(secret: dict[str, str], env_name: str) -> str:
         key_options = (
             env_name,
             env_name.lower(),
@@ -165,7 +166,7 @@ class AlertDispatcher:
                 )
                 log.info("Loaded secret", extra={"credential_env": credential_env})
         except Exception as exc:
-            log.error(
+            log.error(  # noqa
                 "Error reading secrets",
                 exc_info=True,
                 extra={"required_env": sorted(secrets_to_load.values())},
@@ -349,7 +350,7 @@ class AlertDispatcher:
         }
         feed_stale_minutes = int(os.getenv("GOES_XRS_FEED_STALE_MINUTES", "15"))
 
-        heartbeat_datetime = datetime.now(timezone.utc)
+        heartbeat_datetime = datetime.now(UTC)
         if AlertDispatcher._reserve_daily_heartbeat_slot(heartbeat_datetime):
             for severity in SEVERITIES:
                 _produce_heartbeat_message(
@@ -370,7 +371,7 @@ class AlertDispatcher:
             if goes_xrs_long.empty:
                 raise ValueError("No GOES XRS long-channel data available")
 
-            utc_now = datetime.now(timezone.utc)
+            utc_now = datetime.now(UTC)
             latest_time = goes_xrs_long.index[-1]
             feed_age = utc_now - latest_time.to_pydatetime()
             if feed_age > timedelta(minutes=feed_stale_minutes):
@@ -429,5 +430,5 @@ class AlertDispatcher:
                         )
 
         except Exception:
-            log.error("Error generating GOES XRS alerts", exc_info=True)
+            log.error("Error generating GOES XRS alerts", exc_info=True)  # noqa
             raise
